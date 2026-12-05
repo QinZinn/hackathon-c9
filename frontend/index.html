@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Valorant Eval Engine — Stockfish Game Review for VCT</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Rajdhani:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top VCT Broadcast Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">VE</div>
+        <div class="brand-text">
+          <h1>VALORANT EVAL ENGINE</h1>
+          <span class="subtitle">STOCKFISH GAME REVIEW · CLOUD9 × JETBRAINS 2026</span>
+        </div>
+      </div>
+
+      <div class="controls-bar">
+        <button id="btn-c9-toggle" class="pill-btn" title="Filter to Cloud9 & Cloud9 GC matches">
+          ★ Cloud9 Only
+        </button>
+
+        <input
+          id="input-team-search"
+          type="text"
+          class="control-input"
+          placeholder="Filter team (e.g. Cloud9, NRG)..."
+          autocomplete="off"
+        />
+
+        <select id="select-map" class="control-select" aria-label="Filter by map">
+          <option value="">All Maps</option>
+        </select>
+
+        <select id="select-match" class="control-select match-select" aria-label="Select match">
+          <option value="">Loading VCT matches...</option>
+        </select>
+
+        <div id="pov-selector" class="pov-selector" role="group" aria-label="Team POV Selector" title="Switch evaluation & move classification perspective">
+          <span class="pov-label">POV</span>
+          <button id="btn-pov-team1" class="pov-btn active" type="button">Team 1</button>
+          <button id="btn-pov-team2" class="pov-btn" type="button">Team 2</button>
+        </div>
+      </div>
+
+      <div id="model-badge" class="model-badge" title="Calibrated LightGBM + SHAP TreeExplainer metrics">
+        <span class="status-dot"></span>
+        <span id="model-badge-text">Loading model...</span>
+      </div>
+    </header>
+
+    <!-- Round Selector Ribbon -->
+    <section class="round-ribbon-wrap">
+      <div class="round-ribbon-meta">
+        <span id="match-event-label" class="event-tag">—</span>
+        <span id="match-score-summary" class="series-score-tag">Select a match</span>
+      </div>
+      <div id="round-ribbon" class="round-ribbon" role="tablist" aria-label="Round selector"></div>
+    </section>
+
+    <!-- Main 2-Column Game Review Workspace -->
+    <main class="workspace">
+      <!-- LEFT / CENTER: Scoreboard + Eval Bar + 2D Minimap + Roster HUD -->
+      <section class="stage-column">
+        <!-- Broadcast Scoreboard Strip -->
+        <div class="scoreboard">
+          <div id="sb-atk-wrap" class="team-side attacker-side">
+            <div class="side-badge atk">ATK</div>
+            <div class="team-info">
+              <div id="sb-atk-name" class="team-name">Attackers</div>
+              <div id="sb-atk-stats" class="team-sub">5 alive · 0 eHP · $0</div>
+            </div>
+            <div id="sb-atk-score" class="team-score atk">0</div>
+          </div>
+
+          <div class="clock-center">
+            <div id="sb-round-label" class="round-title">ROUND —</div>
+            <div id="sb-clock" class="round-clock">01:40</div>
+            <div id="sb-spike-pill" class="spike-pill carried">SPIKE CARRIED</div>
+          </div>
+
+          <div id="sb-def-wrap" class="team-side defender-side">
+            <div id="sb-def-score" class="team-score def">0</div>
+            <div class="team-info right">
+              <div id="sb-def-name" class="team-name">Defenders</div>
+              <div id="sb-def-stats" class="team-sub">5 alive · 0 eHP · $0</div>
+            </div>
+            <div class="side-badge def">DEF</div>
+          </div>
+        </div>
+
+        <!-- Eval Bar + 2D Minimap Canvas -->
+        <div class="arena-grid">
+          <!-- Vertical Chess.com-style Eval Bar (POV team on top) -->
+          <div class="eval-bar-panel" aria-label="Win Probability Eval Bar">
+            <div class="eval-label top">
+              <span id="eval-top-tag" class="side-tag atk">ATK</span>
+              <span id="eval-top-pct" class="eval-pct atk">50.0%</span>
+            </div>
+
+            <div id="eval-track" class="eval-track opp-def">
+              <div id="eval-fill-top" class="eval-fill-top side-atk" style="height: 50%"></div>
+              <div class="eval-midline"></div>
+              <div id="eval-delta-badge" class="eval-delta-badge hidden">+0.0%</div>
+            </div>
+
+            <div class="eval-label bottom">
+              <span id="eval-bot-pct" class="eval-pct def">50.0%</span>
+              <span id="eval-bot-tag" class="side-tag def">DEF</span>
+            </div>
+          </div>
+
+          <!-- Interactive 2D Minimap -->
+          <div class="minimap-panel">
+            <div class="minimap-header">
+              <span id="minimap-map-name" class="minimap-title">TACTICAL RADAR</span>
+              <span id="round-outcome-pill" class="outcome-pill">—</span>
+            </div>
+            <div class="minimap-canvas-wrap">
+              <canvas id="minimap-canvas" width="600" height="600"></canvas>
+              <div id="minimap-tooltip" class="minimap-tooltip hidden"></div>
+              <div id="loading-overlay" class="loading-overlay hidden">
+                <div class="spinner"></div>
+                <span id="loading-text">Streaming GRID feed &amp; computing SHAP...</span>
+              </div>
+            </div>
+
+            <!-- Playback & Timeline Scrubber -->
+            <div class="playback-bar">
+              <div class="playback-buttons">
+                <button id="btn-prev-tp" class="icon-btn" title="Previous Turning Point ([)">⏮</button>
+                <button id="btn-prev-frame" class="icon-btn" title="Previous Frame (←)">◀</button>
+                <button id="btn-play" class="play-btn" title="Play / Pause (Space)">▶ Play</button>
+                <button id="btn-next-frame" class="icon-btn" title="Next Frame (→)">▶</button>
+                <button id="btn-next-tp" class="icon-btn" title="Next Turning Point (])">⏭</button>
+                <select id="select-speed" class="speed-select" aria-label="Playback speed">
+                  <option value="0.5">0.5×</option>
+                  <option value="1" selected>1.0×</option>
+                  <option value="2">2.0×</option>
+                </select>
+              </div>
+              <div class="scrubber-wrap">
+                <div id="scrubber-markers" class="scrubber-markers"></div>
+                <input id="timeline-scrubber" type="range" min="0" max="0" value="0" step="1" />
+              </div>
+              <div id="time-readout" class="time-readout">0.0s / 0.0s</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live 5v5 Roster Strips -->
+        <div class="roster-grid">
+          <div class="roster-card">
+            <div class="roster-header atk">
+              <span id="roster-atk-title">ATTACKERS</span>
+              <span class="roster-legend">AGENT · WEAPON · HP/AR · UTIL</span>
+            </div>
+            <div id="roster-atk-list" class="roster-list"></div>
+          </div>
+          <div class="roster-card">
+            <div class="roster-header def">
+              <span id="roster-def-title">DEFENDERS</span>
+              <span class="roster-legend">AGENT · WEAPON · HP/AR · UTIL</span>
+            </div>
+            <div id="roster-def-list" class="roster-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT: Winrate Graph + SHAP Tactical Breakdown + Move Classification Feed -->
+      <aside class="review-column">
+        <!-- Interactive Win Probability Chart -->
+        <div class="card chart-card">
+          <div class="card-header">
+            <h2 id="chart-title">WIN PROBABILITY CURVE</h2>
+            <div class="chart-legend">
+              <span class="legend-chip brilliant">!! Brilliant</span>
+              <span class="legend-chip blunder">?? Blunder</span>
+              <span class="legend-chip plant">Plant</span>
+            </div>
+          </div>
+          <div class="chart-canvas-wrap">
+            <canvas id="winprob-canvas" width="540" height="210"></canvas>
+          </div>
+        </div>
+
+        <!-- Current Moment + SHAP Tactical Breakdown -->
+        <div class="card shap-card">
+          <div class="card-header">
+            <h2 id="shap-card-title">SHAP TACTICAL BREAKDOWN</h2>
+            <span id="current-move-badge" class="move-badge neutral">EVAL</span>
+          </div>
+
+          <div class="current-event-box">
+            <div class="event-meta-row">
+              <span id="current-event-time" class="mono-pill">t = 0.0s</span>
+              <span id="current-event-prob" class="mono-pill">P(POV) = 50.0%</span>
+              <span id="current-event-delta" class="mono-pill">ΔP = +0.0%</span>
+            </div>
+            <div id="current-event-label" class="current-event-text">
+              Select a match &amp; round to inspect live tactical evaluation.
+            </div>
+          </div>
+
+          <div id="shap-factors-list" class="shap-factors-list"></div>
+        </div>
+
+        <!-- Move Classification / Turning Points Feed -->
+        <div class="card feed-card">
+          <div class="card-header feed-header">
+            <div class="tab-group">
+              <button id="tab-turning" class="tab-btn active">
+                Turning Points <span id="tp-count" class="count-pill">0</span>
+              </button>
+              <button id="tab-all" class="tab-btn">
+                All Events <span id="all-count" class="count-pill">0</span>
+              </button>
+            </div>
+            <div id="round-swing-summary" class="swing-summary"></div>
+          </div>
+          <div id="event-feed" class="event-feed"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

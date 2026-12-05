@@ -269,6 +269,19 @@ def _norm_xy(
     return max(-0.25, min(1.25, nx)), max(-0.25, min(1.25, ny))
 
 
+def normalize_position(
+    pos: Position | None,
+    map_bounds: dict[str, Any] | None,
+) -> tuple[float, float] | None:
+    """Normalize a world-space Position to [0, 1] coordinates using map.bounds."""
+    if pos is None:
+        return None
+    min_x, min_y, span_x, span_y, _ = _extract_bounds(map_bounds)
+    nx = (pos.x - min_x) / span_x
+    ny = (pos.y - min_y) / span_y
+    return max(0.0, min(1.0, nx)), max(0.0, min(1.0, ny))
+
+
 def _count_weapons(players: Sequence[PlayerState]) -> tuple[int, int, int, int, int]:
     """Return (rifles, snipers, operators, mid_weapons, pistols) across alive players."""
     rifles = 0
@@ -517,15 +530,15 @@ def snapshot_to_feature_row(
     return row
 
 
-def extract_round_rows(
+def extract_round_frames(
     rnd: TrackedRound,
     *,
     map_bounds: dict[str, Any] | None = None,
     sample_interval_sec: float = 1.0,
     hybrid_sample: bool = True,
     require_label: bool = True,
-) -> list[dict[str, Any]]:
-    """Extract hybrid-sampled (1 Hz + key events) feature rows from one TrackedRound.
+) -> list[tuple[RoundSnapshot, dict[str, Any]]]:
+    """Extract aligned (RoundSnapshot, feature_row) pairs from one TrackedRound.
 
     Strictly causal: rolling 5s ability usage windows look only backward in time,
     and post-outcome terminal events are excluded.
@@ -547,7 +560,7 @@ def extract_round_rows(
     # Causal sliding window storing (ts_sec, side, is_ult, is_supp_ok)
     ability_window: deque[tuple[float, str, bool, bool]] = deque()
 
-    rows: list[dict[str, Any]] = []
+    frames: list[tuple[RoundSnapshot, dict[str, Any]]] = []
     last_emitted_ts: float | None = None
     last_ts: float = 0.0
 
@@ -591,7 +604,9 @@ def extract_round_rows(
         # Compute sub-second time_remaining for post-plant accuracy
         if snap.spike_state == "planted":
             if epoch is not None and planted_epoch is not None:
-                time_rem = max(0.0, min(POST_PLANT_DURATION_SEC, POST_PLANT_DURATION_SEC - (epoch - planted_epoch)))
+                time_rem = max(
+                    0.0, min(POST_PLANT_DURATION_SEC, POST_PLANT_DURATION_SEC - (epoch - planted_epoch))
+                )
             else:
                 time_rem = max(0.0, min(POST_PLANT_DURATION_SEC, float(snap.clock_seconds)))
         else:
@@ -613,18 +628,38 @@ def extract_round_rows(
             if is_supp_ok:
                 rec_counts[f"supp_{suffix}"] += 1
 
-        rows.append(
-            snapshot_to_feature_row(
-                snap,
-                map_bounds=map_bounds,
-                timestamp_sec=ts_sec,
-                time_remaining_sec=time_rem,
-                recent_ability_counts=rec_counts,
-            )
+        row = snapshot_to_feature_row(
+            snap,
+            map_bounds=map_bounds,
+            timestamp_sec=ts_sec,
+            time_remaining_sec=time_rem,
+            recent_ability_counts=rec_counts,
         )
+        frames.append((snap, row))
         last_emitted_ts = ts_sec
 
-    return rows
+    return frames
+
+
+def extract_round_rows(
+    rnd: TrackedRound,
+    *,
+    map_bounds: dict[str, Any] | None = None,
+    sample_interval_sec: float = 1.0,
+    hybrid_sample: bool = True,
+    require_label: bool = True,
+) -> list[dict[str, Any]]:
+    """Extract hybrid-sampled (1 Hz + key events) feature rows from one TrackedRound."""
+    return [
+        row
+        for _, row in extract_round_frames(
+            rnd,
+            map_bounds=map_bounds,
+            sample_interval_sec=sample_interval_sec,
+            hybrid_sample=hybrid_sample,
+            require_label=require_label,
+        )
+    ]
 
 
 def build_feature_table(

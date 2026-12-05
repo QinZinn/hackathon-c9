@@ -1,0 +1,341 @@
+{
+  "abyss": {
+    "image_url": "/static/assets/maps/abyss.png",
+    "name": "Abyss",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": 4300.0,
+        "raw_y": -200.0,
+        "u": 0.4838,
+        "v": 0.1517
+      },
+      {
+        "label": "B",
+        "raw_x": -4425.0,
+        "raw_y": -1175.0,
+        "u": 0.40482,
+        "v": 0.85842
+      }
+    ],
+    "uuid": "224b0a95-48b9-f703-1bd8-67aca101a61f",
+    "xMultiplier": 8.1e-05,
+    "xScalarToAdd": 0.5,
+    "yMultiplier": -8.1e-05,
+    "yScalarToAdd": 0.5
+  },
+  "ascent": {
+    "image_url": "/static/assets/maps/ascent.png",
+    "name": "Ascent",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": 6153.585,
+        "raw_y": -6626.2114,
+        "u": 0.35006,
+        "v": 0.14249
+      },
+      {
+        "label": "B",
+        "raw_x": -2344.065,
+        "raw_y": -7548.511,
+        "u": 0.2855,
+        "v": 0.73733
+      }
+    ],
+    "uuid": "7eaecc1b-4337-bbf6-6ab9-04b8f06b3319",
+    "xMultiplier": 7e-05,
+    "xScalarToAdd": 0.813895,
+    "yMultiplier": -7e-05,
+    "yScalarToAdd": 0.573242
+  },
+  "bind": {
+    "image_url": "/static/assets/maps/bind.png",
+    "name": "Bind",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": 10747.902,
+        "raw_y": 2664.4436,
+        "u": 0.73414,
+        "v": 0.33344
+      },
+      {
+        "label": "B",
+        "raw_x": 11108.108,
+        "raw_y": -4831.4585,
+        "u": 0.29188,
+        "v": 0.31219
+      }
+    ],
+    "uuid": "2c9d57ec-4431-9c5e-2939-8f9ef6dd5cba",
+    "xMultiplier": 5.9e-05,
+    "xScalarToAdd": 0.576941,
+    "yMultiplier": -5.9e-05,
+    "yScalarToAdd": 0.967566
+  },
+  "breeze": {
+    "image_url": "/static/assets/maps/breeze.png",
+    "name": "Breeze",
+    "sites": [
+      {
+        "label": "B",
+        "raw_x": 6450.0,
+        "raw_y": -5650.0,
+        "u": 0.06962,
+        "v": 0.38158
+      },
+      {
+        "label": "A",
+        "raw_x": 4825.0,
+        "raw_y": 6325.0,
+        "u": 0.90787,
+        "v": 0.49533
+      }
+    ],
+    "uuid": "2fb9a4fd-47b8-4e7d-a969-74b4046ebd53",
+    "xMultiplier": 7e-05,
+    "xScalarToAdd": 0.465123,
+    "yMultiplier": -7e-05,
+    "yScalarToAdd": 0.833078
+  },
+  "corrode": {
+    "image_url": "/static/assets/maps/corrode.png",
+    "name": "Corrode",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": 3458.2793,
+        "raw_y": -1824.5004,
+        "u": 0.39844,
+        "v": 0.25792
+      },
+      {
+        "label": "B",
+        "raw_x": -2716.7234,
+        "raw_y": -1174.5138,
+        "u": 0.44394,
+        "v": 0.69017
+      }
+    ],
+    "uuid": "1c18ab1f-420d-0d8b-71d0-77ad3c439115",
+    "xMultiplier": 7e-05,
+    "xScalarToAdd": 0.526158,
+    "yMultiplier": -7e-05,
+    "yScalarToAdd": 0.5
+  },
+  "fracture": {
+    "image_url": "/static/assets/maps/fracture.png",
+    "name": "Fracture",
+    "sites": [
+      {
+        "label": "B",
+        "raw_x": 8178.0,
+        "raw_y": -5942.0,
+        "u": 0.09348,
+        "v": 0.518
+      },
+      {
+        "label": "A",
+        "raw_x": 8125.7627,
+        "raw_y": 3373.7861,
+        "u": 0.82011,
+        "v": 0.52208
+      }
+    ],
+    "uuid": "b529448b-4d60-346e-e89e-00a4c527a405",
+    "xMultiplier": 7.8e-05,
+    "xScalarToAdd": 0.556952,
+    "yMultiplier": -7.8e-05,
+    "yScalarToAdd": 1.155886
+  },
+  "haven": {
+    "image_url": "/static/assets/maps/haven.png",
+    "name": "Haven",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": 6309.3076,
+        "raw_y": -9225.703,
+        "u": 0.40152,
+        "v": 0.16953
+      },
+      {
+        "label": "B",
+        "raw_x": 1884.706,
+        "raw_y": -9231.335,
+        "u": 0.4011,
+        "v": 0.50138
+      },
+      {
+        "label": "C",
+        "raw_x": -2378.1328,
+        "raw_y": -9010.557,
+        "u": 0.41766,
+        "v": 0.82109
+      }
+    ],
+    "uuid": "2bee0dc9-4ffe-519b-1cbd-7fbe763a6047",
+    "xMultiplier": 7.5e-05,
+    "xScalarToAdd": 1.09345,
+    "yMultiplier": -7.5e-05,
+    "yScalarToAdd": 0.642728
+  },
+  "icebox": {
+    "image_url": "/static/assets/maps/icebox.png",
+    "name": "Icebox",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": -6400.0,
+        "raw_y": 3200.0,
+        "u": 0.69061,
+        "v": 0.76549
+      },
+      {
+        "label": "B",
+        "raw_x": 1725.0,
+        "raw_y": 2575.0,
+        "u": 0.64561,
+        "v": 0.18049
+      }
+    ],
+    "uuid": "e2ad5c54-4114-a870-9641-8ea21279579a",
+    "xMultiplier": 7.2e-05,
+    "xScalarToAdd": 0.460214,
+    "yMultiplier": -7.2e-05,
+    "yScalarToAdd": 0.304687
+  },
+  "lotus": {
+    "image_url": "/static/assets/maps/lotus.png",
+    "name": "Lotus",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": 7735.5396,
+        "raw_y": 5557.309,
+        "u": 0.85492,
+        "v": 0.36079
+      },
+      {
+        "label": "B",
+        "raw_x": 6368.0327,
+        "raw_y": 668.18317,
+        "u": 0.5029,
+        "v": 0.45925
+      },
+      {
+        "label": "C",
+        "raw_x": 6676.6636,
+        "raw_y": -4265.876,
+        "u": 0.14765,
+        "v": 0.43703
+      }
+    ],
+    "uuid": "2fe4ed3a-450a-948b-6d6b-e89a78e680a9",
+    "xMultiplier": 7.2e-05,
+    "xScalarToAdd": 0.454789,
+    "yMultiplier": -7.2e-05,
+    "yScalarToAdd": 0.917752
+  },
+  "pearl": {
+    "image_url": "/static/assets/maps/pearl.png",
+    "name": "Pearl",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": 6613.846,
+        "raw_y": 5569.5254,
+        "u": 0.91489,
+        "v": 0.40014
+      },
+      {
+        "label": "B",
+        "raw_x": 5800.0,
+        "raw_y": -2850.0,
+        "u": 0.25817,
+        "v": 0.46362
+      }
+    ],
+    "uuid": "fd267378-4d1d-484f-ff52-77821ed10dc2",
+    "xMultiplier": 7.8e-05,
+    "xScalarToAdd": 0.480469,
+    "yMultiplier": -7.8e-05,
+    "yScalarToAdd": 0.916016
+  },
+  "split": {
+    "image_url": "/static/assets/maps/split.png",
+    "name": "Split",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": 6588.6597,
+        "raw_y": -6761.131,
+        "u": 0.31482,
+        "v": 0.18366
+      },
+      {
+        "label": "B",
+        "raw_x": -2167.2456,
+        "raw_y": -6264.7715,
+        "u": 0.35354,
+        "v": 0.86662
+      }
+    ],
+    "uuid": "d960549e-485c-e861-8d71-aa9d1aed12a2",
+    "xMultiplier": 7.8e-05,
+    "xScalarToAdd": 0.842188,
+    "yMultiplier": -7.8e-05,
+    "yScalarToAdd": 0.697578
+  },
+  "summit": {
+    "image_url": "/static/assets/maps/summit.png",
+    "name": "Summit",
+    "sites": [
+      {
+        "label": "A",
+        "raw_x": 7675.0,
+        "raw_y": 11600.0,
+        "u": 0.9174,
+        "v": 0.40327
+      },
+      {
+        "label": "B",
+        "raw_x": 8550.0,
+        "raw_y": 1375.0001,
+        "u": 0.15053,
+        "v": 0.33764
+      }
+    ],
+    "uuid": "756da597-416b-c0f2-f47b-afbdf28670bc",
+    "xMultiplier": 7.5e-05,
+    "xScalarToAdd": 0.047401,
+    "yMultiplier": -7.5e-05,
+    "yScalarToAdd": 0.978891
+  },
+  "sunset": {
+    "image_url": "/static/assets/maps/sunset.png",
+    "name": "Sunset",
+    "sites": [
+      {
+        "label": "B",
+        "raw_x": -600.0,
+        "raw_y": -5850.0,
+        "u": 0.0437,
+        "v": 0.56242
+      },
+      {
+        "label": "A",
+        "raw_x": 1000.0,
+        "raw_y": 3200.0,
+        "u": 0.7496,
+        "v": 0.43762
+      }
+    ],
+    "uuid": "92584fbe-486a-b1b2-9faa-39b0f486b498",
+    "xMultiplier": 7.8e-05,
+    "xScalarToAdd": 0.5,
+    "yMultiplier": -7.8e-05,
+    "yScalarToAdd": 0.515625
+  }
+}
