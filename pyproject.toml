@@ -1,0 +1,37 @@
+[project]
+name = "valorant-eval-engine"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Zinnn", email = "dangquangvinhvc688668@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.1",
+    "lightgbm>=4.7.0",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
+    "polars>=2.2.0",
+    "pyarrow>=26.0.1",
+    "pydantic>=2.14.4",
+    "scikit-learn>=1.9.1",
+    "shap>=0.54.1",
+    "uvicorn>=0.55.0",
+    "zstandard>=0.26.0",
+]
+
+[project.scripts]
+valorant-eval-engine = "valorant_eval_engine:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "jupyter>=1.1.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
