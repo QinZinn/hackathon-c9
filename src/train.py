@@ -22,9 +22,13 @@ import pandas as pd
 import polars as pl
 import shap
 from sklearn.calibration import CalibratedClassifierCV
-from sklearn.frozen import FrozenEstimator
 from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
 from sklearn.model_selection import GroupKFold, GroupShuffleSplit
+
+try:
+    from sklearn.frozen import FrozenEstimator
+except ImportError:  # sklearn < 1.6 fallback
+    FrozenEstimator = None  # type: ignore[assignment,misc]
 
 from src.config import AppConfig, get_config
 from src.data_loader import get_valid_series_ids
@@ -207,8 +211,7 @@ def train_and_export(
         fold_model.fit(
             X_dev.iloc[tr_i],
             y_dev[tr_i],
-            eval_X=X_dev.iloc[va_i],
-            eval_y=y_dev[va_i],
+            eval_set=[(X_dev.iloc[va_i], y_dev[va_i])],
             callbacks=[lgb.early_stopping(stopping_rounds=40, verbose=False)],
         )
         oof_preds[va_i] = fold_model.predict_proba(X_dev.iloc[va_i])[:, 1]
@@ -233,7 +236,10 @@ def train_and_export(
     lgbm_model.fit(X_fit, y_fit)
 
     # 5. Fit Isotonic Regression Calibrator on held-out calibration split
-    calibrator = CalibratedClassifierCV(FrozenEstimator(lgbm_model), method="isotonic")
+    if FrozenEstimator is not None:
+        calibrator = CalibratedClassifierCV(FrozenEstimator(lgbm_model), method="isotonic")
+    else:
+        calibrator = CalibratedClassifierCV(lgbm_model, method="isotonic", cv="prefit")
     calibrator.fit(X_cal, y_cal)
 
     # 6. Evaluate Raw vs Calibrated probabilities on completely unseen Held-Out Test set
@@ -377,8 +383,8 @@ def _cli() -> None:
     parser.add_argument(
         "--max-series",
         type=int,
-        default=20,
-        help="When --features is omitted, stream this many valid series directly (default: 20).",
+        default=None,
+        help="Limit number of valid series when streaming directly; 0 or omitted = ALL valid series.",
     )
     parser.add_argument(
         "--workers",
@@ -408,7 +414,9 @@ def _cli() -> None:
         df = pl.read_parquet(args.features)
     else:
         cfg.validate_data_dir()
-        series_ids = get_valid_series_ids(finished_only=True, config=cfg)[: args.max_series]
+        series_ids = get_valid_series_ids(finished_only=True, config=cfg)
+        if args.max_series is not None and args.max_series > 0:
+            series_ids = series_ids[: args.max_series]
         print(f"Streaming features directly for {len(series_ids)} valid series...")
         df = build_dataset_for_series(series_ids, workers=args.workers, config=cfg)
 

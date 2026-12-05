@@ -787,7 +787,7 @@ def _cli() -> None:
         series_ids = [str(s) for s in args.series_ids]
     else:
         series_ids = get_valid_series_ids(finished_only=True, config=cfg)
-        if args.max_series is not None:
+        if args.max_series is not None and args.max_series > 0:
             series_ids = series_ids[: args.max_series]
 
     t0 = time.perf_counter()
