@@ -1896,13 +1896,24 @@ function renderLiveSparkline() {
   const canvas = liveDom.sparklineCanvas;
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.getBoundingClientRect();
-  const w = Math.max(320, rect.width || 540);
-  const h = Math.max(150, rect.height || 190);
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const wrap = canvas.parentElement;
+  const wrapStyle = wrap ? window.getComputedStyle(wrap) : null;
+  const padX = wrapStyle
+    ? (parseFloat(wrapStyle.paddingLeft) || 0) + (parseFloat(wrapStyle.paddingRight) || 0)
+    : 0;
+  const padY = wrapStyle
+    ? (parseFloat(wrapStyle.paddingTop) || 0) + (parseFloat(wrapStyle.paddingBottom) || 0)
+    : 0;
+  const rawW = wrap ? wrap.clientWidth - padX : 540;
+  const rawH = wrap ? wrap.clientHeight - padY : 166;
+  const w = Math.max(280, Math.round(rawW > 0 ? rawW : 540));
+  const h = Math.max(120, Math.min(220, Math.round(rawH > 0 ? rawH : 166)));
+  const targetW = Math.round(w * dpr);
+  const targetH = Math.round(h * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
