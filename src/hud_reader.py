@@ -36,21 +36,29 @@ from src.train_broadcast import (
 )
 
 # ── Standard 16:9 VCT Broadcast HUD Normalized ROIs (x1, y1, x2, y2) ────────
-# Calibrated for standard 1080p VCT 2024–2026 observer overlay.
-TOP_CLOCK_ROI: tuple[float, float, float, float] = (0.472, 0.015, 0.528, 0.068)
-TOP_LEFT_SCORE_ROI: tuple[float, float, float, float] = (0.428, 0.015, 0.466, 0.068)
-TOP_RIGHT_SCORE_ROI: tuple[float, float, float, float] = (0.534, 0.015, 0.572, 0.068)
+# Calibrated on real 1080p VCT broadcast footage (VCT 2024–2026 observer HUD).
+TOP_CLOCK_ROI: tuple[float, float, float, float] = (0.474, 0.016, 0.526, 0.076)
+TOP_LEFT_SCORE_ROI: tuple[float, float, float, float] = (0.412, 0.011, 0.449, 0.070)
+TOP_RIGHT_SCORE_ROI: tuple[float, float, float, float] = (0.550, 0.011, 0.588, 0.070)
 
-# 5 vertical player HUD slots on left & right edges (lower half of 16:9 broadcast frame)
+# 5 vertical player HUD card slots (exact 106px stride @ 1080p)
 PLAYER_SLOT_Y_BANDS: tuple[tuple[float, float], ...] = (
-    (0.565, 0.630),
-    (0.638, 0.703),
-    (0.711, 0.776),
-    (0.784, 0.849),
-    (0.857, 0.922),
+    (0.507, 0.598),
+    (0.606, 0.696),
+    (0.704, 0.794),
+    (0.802, 0.893),
+    (0.900, 0.991),
 )
-LEFT_CARD_X: tuple[float, float] = (0.008, 0.148)
-RIGHT_CARD_X: tuple[float, float] = (0.852, 0.992)
+# Exact 6px solid horizontal red/teal HP bar bands inside each player card
+HP_BAR_Y_BANDS: tuple[tuple[float, float], ...] = (
+    (0.5593, 0.5657),
+    (0.6574, 0.6639),
+    (0.7556, 0.7620),
+    (0.8537, 0.8602),
+    (0.9519, 0.9593),
+)
+LEFT_CARD_X: tuple[float, float] = (0.0083, 0.1703)   # 311px width @ 1080p
+RIGHT_CARD_X: tuple[float, float] = (0.8292, 0.9911)  # 311px width @ 1080p
 
 _CLOCK_RE = re.compile(r"(\d{1,2})\s*[:.;]\s*(\d{2})")
 _INT_RE = re.compile(r"\d+")
@@ -246,7 +254,14 @@ class VctHudFrameExtractor:
         self._last_spike_planted: int = 0
         self._last_score_left: int = 0
         self._last_score_right: int = 0
+        self._last_score_ocr_t: float | None = None
         self._side_votes: deque[str] = deque(maxlen=5)
+        self._last_valid_state: BroadcastHudState | None = None
+
+        # Last frame diagnostics for debug ROI overlay rendering
+        self.last_left_is_atk: bool = True
+        self.last_hud_visible: bool = True
+        self.last_slot_details: dict[str, list[dict[str, Any]]] = {"left": [], "right": []}
 
     def _get_ocr(self) -> Any:
         if not self.use_ocr:
@@ -256,9 +271,14 @@ class VctHudFrameExtractor:
             try:
                 from rapidocr_onnxruntime import RapidOCR
 
-                self._ocr = RapidOCR()
-            except (ImportError, RuntimeError, OSError):
-                self._ocr = None
+                self._ocr = RapidOCR(use_cls=False)
+            except (ImportError, RuntimeError, OSError, TypeError):
+                try:
+                    from rapidocr_onnxruntime import RapidOCR
+
+                    self._ocr = RapidOCR()
+                except (ImportError, RuntimeError, OSError):
+                    self._ocr = None
         return self._ocr
 
     def _ocr_text(self, crop: np.ndarray) -> str:
@@ -278,68 +298,130 @@ class VctHudFrameExtractor:
             return ""
 
     @staticmethod
-    def _detect_side_color(card_hsv: np.ndarray) -> str | None:
-        """Classify a team card strip as red/coral ('attacker') or teal/cyan ('defender')."""
-        if card_hsv.size == 0:
+    def _color_mask(hsv: np.ndarray, side: str) -> np.ndarray:
+        """Boolean mask of vivid Attacker (red/coral) or Defender (teal/cyan) pixels."""
+        h = hsv[:, :, 0]
+        s = hsv[:, :, 1]
+        v = hsv[:, :, 2]
+        if side == "attacker":
+            return ((h <= 12) | (h >= 168)) & (s >= 95) & (v >= 100)
+        return (h >= 70) & (h <= 108) & (s >= 95) & (v >= 100)
+
+    @classmethod
+    def _detect_side_color(cls, roi_hsv: np.ndarray) -> str | None:
+        """Classify a team scoreboard/card ROI as red ('attacker') or teal ('defender')."""
+        if roi_hsv.size == 0:
             return None
-        h = card_hsv[:, :, 0]
-        s = card_hsv[:, :, 1]
-        v = card_hsv[:, :, 2]
-        vivid = (s >= 70) & (v >= 70)
-        red_mask = vivid & ((h <= 12) | (h >= 168))
-        teal_mask = vivid & (h >= 75) & (h <= 108)
-        red_ratio = float(np.mean(red_mask))
-        teal_ratio = float(np.mean(teal_mask))
-        if red_ratio > 0.04 and red_ratio > teal_ratio * 1.4:
+        red_ratio = float(np.mean(cls._color_mask(roi_hsv, "attacker")))
+        teal_ratio = float(np.mean(cls._color_mask(roi_hsv, "defender")))
+        if red_ratio > 0.06 and red_ratio > teal_ratio * 1.4:
             return "attacker"
-        if teal_ratio > 0.04 and teal_ratio > red_ratio * 1.4:
+        if teal_ratio > 0.06 and teal_ratio > red_ratio * 1.4:
             return "defender"
         return None
 
     @staticmethod
-    def _extract_player_card(card_bgr: np.ndarray, card_hsv: np.ndarray) -> tuple[bool, int, int, bool]:
-        """Return (alive, hp_est, ehp_est, ult_ready) from a single player HUD card crop."""
-        if card_bgr.size == 0:
-            return False, 0, 0, False
+    def _slot_sub_rois(
+        slot_idx: int, is_left: bool
+    ) -> tuple[
+        tuple[float, float, float, float],
+        tuple[float, float, float, float],
+        tuple[float, float, float, float],
+    ]:
+        """Return (hp_bar_roi, ult_pill_roi, armor_roi) in normalized coords for a player slot."""
+        cx1, cx2 = LEFT_CARD_X if is_left else RIGHT_CARD_X
+        cw = cx2 - cx1
+        hy1, hy2 = HP_BAR_Y_BANDS[slot_idx]
+        hp_roi = (cx1, hy1, cx2, hy2)
 
-        v_chan = card_hsv[:, :, 2]
-        s_chan = card_hsv[:, :, 1]
-        # Dead VCT player cards are heavily darkened and desaturated
-        mean_v = float(np.mean(v_chan))
-        bright_frac = float(np.mean(v_chan >= 145))
-        vivid_frac = float(np.mean((s_chan >= 65) & (v_chan >= 85)))
-        alive = (mean_v >= 48.0 and bright_frac >= 0.06) or vivid_frac >= 0.08
-        if not alive:
-            return False, 0, 0, False
-
-        # Estimate HP fill ratio from horizontal bright bar in bottom third of the player card
-        ch = card_bgr.shape[0]
-        bar_strip = card_hsv[int(ch * 0.68) : int(ch * 0.90), :, :]
-        if bar_strip.size > 0:
-            col_bright = np.mean(bar_strip[:, :, 2] >= 155, axis=0)
-            fill_frac = float(np.mean(col_bright >= 0.35))
-            # Clamp to sensible alive HP range [15, 100]
-            hp_est = round(max(15.0, min(100.0, fill_frac * 115.0)))
+        # Region immediately below the HP bar holds the ult pill & armor shield badge
+        sub_y1 = min(0.995, hy2 + 0.002)
+        sub_y2 = min(0.998, hy2 + 0.027)
+        if is_left:
+            ult_roi = (cx1 + 0.48 * cw, sub_y1, cx1 + 0.78 * cw, sub_y2)
+            armor_roi = (cx1 + 0.768 * cw, sub_y1 + 0.002, cx1 + 0.872 * cw, sub_y2 - 0.001)
         else:
-            hp_est = 100
+            ult_roi = (cx1 + 0.24 * cw, sub_y1, cx1 + 0.56 * cw, sub_y2)
+            armor_roi = (cx1 + 0.128 * cw, sub_y1 + 0.002, cx1 + 0.232 * cw, sub_y2 - 0.001)
+        return hp_roi, ult_roi, armor_roi
 
-        # Approximate armor from bright shield/cyan accent pixels in middle band
-        mid_strip = card_hsv[int(ch * 0.25) : int(ch * 0.65), :, :]
-        shield_frac = (
-            float(np.mean((mid_strip[:, :, 1] >= 40) & (mid_strip[:, :, 2] >= 180)))
-            if mid_strip.size > 0
-            else 0.0
-        )
-        armor_est = 50 if shield_frac >= 0.14 else (25 if shield_frac >= 0.06 else 0)
+    @staticmethod
+    def _ui_bar_mask(hsv: np.ndarray, side: str) -> np.ndarray:
+        """Strict high-saturation/value UI mask for solid VCT HP bars (rejects background bleed)."""
+        h = hsv[:, :, 0]
+        s = hsv[:, :, 1]
+        v = hsv[:, :, 2]
+        if side == "attacker":
+            return ((h <= 8) | (h >= 172)) & (s >= 135) & (v >= 170)
+        return (h >= 72) & (h <= 104) & (s >= 135) & (v >= 165)
 
-        # Ultimate-ready pip glow (gold / bright cyan cluster along top/inner edge)
-        h_chan = card_hsv[:, :, 0]
-        ult_glow = float(
-            np.mean((h_chan >= 18) & (h_chan <= 36) & (s_chan >= 120) & (v_chan >= 170))
-        )
-        ult_ready = ult_glow >= 0.018
+    @classmethod
+    def _extract_player_slot(
+        cls,
+        frame_bgr: np.ndarray,
+        slot_idx: int,
+        *,
+        is_left: bool,
+        side: str,
+    ) -> dict[str, Any]:
+        """Extract alive, exact HP (0–100), armor estimate, and ult-ready from a player slot."""
+        import cv2
 
-        return True, hp_est, hp_est + armor_est, ult_ready
+        hp_roi, ult_roi, armor_roi = cls._slot_sub_rois(slot_idx, is_left)
+        hp_crop = _crop_roi(frame_bgr, hp_roi)
+        if hp_crop.size == 0:
+            return {"alive": False, "hp": 0, "armor": 0, "ehp": 0, "ult_ready": False}
+
+        hp_hsv = cv2.cvtColor(hp_crop, cv2.COLOR_BGR2HSV)
+        bar_mask = cls._ui_bar_mask(hp_hsv, side)
+        col_hit = np.mean(bar_mask, axis=0) >= 0.50
+
+        # Measure contiguous filled bar starting from the card's outer anchor edge
+        # (left->right on left side, right->left on right side) so 3D explosions/mollies
+        # behind semi-transparent dead cards never register as HP.
+        arr = col_hit if is_left else col_hit[::-1]
+        run = 0
+        misses = 0
+        for ok in arr[2:]:
+            if ok:
+                run += 1
+                misses = 0
+            else:
+                misses += 1
+                if misses >= 4:
+                    break
+        fill_frac = min(1.0, (run + 2) / max(1, len(arr))) if run > 0 else 0.0
+
+        # Dead VCT player cards have NO contiguous solid UI HP bar
+        if fill_frac < 0.03:
+            return {"alive": False, "hp": 0, "armor": 0, "ehp": 0, "ult_ready": False}
+
+        hp_est = max(1, min(100, round(fill_frac * 100.0)))
+
+        # Ultimate ready: bright solid white pill box below the HP bar
+        ult_crop = _crop_roi(frame_bgr, ult_roi)
+        ult_hsv = cv2.cvtColor(ult_crop, cv2.COLOR_BGR2HSV)
+        white_pill = (ult_hsv[:, :, 1] <= 40) & (ult_hsv[:, :, 2] >= 215)
+        ult_ready = float(np.mean(white_pill)) >= 0.14
+
+        # Armor estimate from shield badge circle beside the HP readout
+        armor_crop = _crop_roi(frame_bgr, armor_roi)
+        armor_hsv = cv2.cvtColor(armor_crop, cv2.COLOR_BGR2HSV)
+        armor_bright = float(np.mean(armor_hsv[:, :, 2] >= 145))
+        if side == "attacker":
+            # Attacker shield badge has a darker red tint (~0.10–0.15 when full/light shield)
+            armor_est = 50 if armor_bright >= 0.125 else (25 if armor_bright >= 0.055 else 0)
+        else:
+            # Defender teal/white shield badge (~0.22–0.29 for 50, ~0.14–0.21 for damaged/25)
+            armor_est = 50 if armor_bright >= 0.21 else (25 if armor_bright >= 0.06 else 0)
+
+        return {
+            "alive": True,
+            "hp": hp_est,
+            "armor": armor_est,
+            "ehp": hp_est + armor_est,
+            "ult_ready": ult_ready,
+        }
 
     @staticmethod
     def _detect_spike_planted(clock_hsv: np.ndarray) -> bool:
@@ -359,48 +441,81 @@ class VctHudFrameExtractor:
         dt = (t_sec - self._last_t_sec) if self._last_t_sec is not None else 0.0
         self._last_t_sec = t_sec
 
-        # 1. Read 10 player HUD cards (5 left, 5 right)
-        left_alive = left_hp = left_ehp = left_ults = 0
-        right_alive = right_hp = right_ehp = right_ults = 0
-        left_color_votes: list[str] = []
+        # 1. Inspect top-left & top-right scoreboard boxes for HUD presence + side colors
+        l_score_bgr = _crop_roi(frame_bgr, TOP_LEFT_SCORE_ROI)
+        r_score_bgr = _crop_roi(frame_bgr, TOP_RIGHT_SCORE_ROI)
+        l_score_hsv = cv2.cvtColor(l_score_bgr, cv2.COLOR_BGR2HSV)
+        r_score_hsv = cv2.cvtColor(r_score_bgr, cv2.COLOR_BGR2HSV)
+        top_l_side = self._detect_side_color(l_score_hsv)
+        top_r_side = self._detect_side_color(r_score_hsv)
 
-        for y1, y2 in PLAYER_SLOT_Y_BANDS:
-            l_bgr = _crop_roi(frame_bgr, (LEFT_CARD_X[0], y1, LEFT_CARD_X[1], y2))
-            r_bgr = _crop_roi(frame_bgr, (RIGHT_CARD_X[0], y1, RIGHT_CARD_X[1], y2))
-            l_hsv = cv2.cvtColor(l_bgr, cv2.COLOR_BGR2HSV)
-            r_hsv = cv2.cvtColor(r_bgr, cv2.COLOR_BGR2HSV)
-
-            c_vote = self._detect_side_color(l_hsv)
+        # Also vote from left HP bar strips (supports synthetic/cropped frames without scoreboard)
+        left_bar_votes: list[str] = []
+        for idx in range(len(HP_BAR_Y_BANDS)):
+            hp_crop = _crop_roi(
+                frame_bgr,
+                (LEFT_CARD_X[0], HP_BAR_Y_BANDS[idx][0], LEFT_CARD_X[1], HP_BAR_Y_BANDS[idx][1]),
+            )
+            c_vote = self._detect_side_color(cv2.cvtColor(hp_crop, cv2.COLOR_BGR2HSV))
             if c_vote:
-                left_color_votes.append(c_vote)
+                left_bar_votes.append(c_vote)
 
-            la, lhp, lehp, lult = self._extract_player_card(l_bgr, l_hsv)
-            if la:
-                left_alive += 1
-                left_hp += lhp
-                left_ehp += lehp
-                left_ults += int(lult)
-
-            ra, rhp, rehp, rult = self._extract_player_card(r_bgr, r_hsv)
-            if ra:
-                right_alive += 1
-                right_hp += rhp
-                right_ehp += rehp
-                right_ults += int(rult)
+        # If the top scoreboard disappears completely (cutaway to player cam / replay / crowd)
+        # AND we already have a valid live HUD state, hold the previous state cleanly.
+        hud_visible = bool(top_l_side or top_r_side or left_bar_votes)
+        self.last_hud_visible = hud_visible
+        if not hud_visible and self._last_valid_state is not None:
+            held = BroadcastHudState(**asdict(self._last_valid_state))
+            held.t_sec = round(t_sec, 2)
+            held.event_type = "hud-cutaway"
+            held.event_label = "Broadcast cutaway (holding state)"
+            return held
 
         # Resolve which HUD side is Attacker vs Defender
         if self.left_side in ("attacker", "defender"):
             left_is_atk = self.left_side == "attacker"
         else:
-            if left_color_votes:
-                majority = Counter(left_color_votes).most_common(1)[0][0]
+            if top_l_side:
+                self._side_votes.append(top_l_side)
+            elif top_r_side:
+                self._side_votes.append("defender" if top_r_side == "attacker" else "attacker")
+            elif left_bar_votes:
+                majority = Counter(left_bar_votes).most_common(1)[0][0]
                 self._side_votes.append(majority)
             if self._side_votes:
                 left_is_atk = Counter(self._side_votes).most_common(1)[0][0] == "attacker"
             else:
                 left_is_atk = True
+        self.last_left_is_atk = left_is_atk
+        left_side_label = "attacker" if left_is_atk else "defender"
+        right_side_label = "defender" if left_is_atk else "attacker"
 
-        # 2. Top-center clock & Spike planted indicator
+        # 2. Read all 10 player slots using exact colored HP bar ROIs
+        left_alive = left_hp = left_ehp = left_ults = 0
+        right_alive = right_hp = right_ehp = right_ults = 0
+        left_details: list[dict[str, Any]] = []
+        right_details: list[dict[str, Any]] = []
+
+        for idx in range(len(HP_BAR_Y_BANDS)):
+            ld = self._extract_player_slot(frame_bgr, idx, is_left=True, side=left_side_label)
+            left_details.append(ld)
+            if ld["alive"]:
+                left_alive += 1
+                left_hp += ld["hp"]
+                left_ehp += ld["ehp"]
+                left_ults += int(ld["ult_ready"])
+
+            rd = self._extract_player_slot(frame_bgr, idx, is_left=False, side=right_side_label)
+            right_details.append(rd)
+            if rd["alive"]:
+                right_alive += 1
+                right_hp += rd["hp"]
+                right_ehp += rd["ehp"]
+                right_ults += int(rd["ult_ready"])
+
+        self.last_slot_details = {"left": left_details, "right": right_details}
+
+        # 3. Top-center clock & Spike planted indicator
         clock_bgr = _crop_roi(frame_bgr, TOP_CLOCK_ROI)
         clock_hsv = cv2.cvtColor(clock_bgr, cv2.COLOR_BGR2HSV)
         spike_planted = 1 if self._detect_spike_planted(clock_hsv) else 0
@@ -426,15 +541,22 @@ class VctHudFrameExtractor:
         self._last_spike_planted = spike_planted
         self._last_time_remaining = time_remaining
 
-        # 3. Team scores via lightweight OCR
-        l_score_txt = self._ocr_text(_crop_roi(frame_bgr, TOP_LEFT_SCORE_ROI))
-        r_score_txt = self._ocr_text(_crop_roi(frame_bgr, TOP_RIGHT_SCORE_ROI))
-        lm = _INT_RE.search(l_score_txt)
-        rm = _INT_RE.search(r_score_txt)
-        if lm and int(lm.group(0)) <= 30:
-            self._last_score_left = int(lm.group(0))
-        if rm and int(rm.group(0)) <= 30:
-            self._last_score_right = int(rm.group(0))
+        # 4. Team scores via throttled lightweight OCR (scores only change between rounds)
+        need_score_ocr = (
+            self._last_score_ocr_t is None
+            or (t_sec - self._last_score_ocr_t) >= 4.0
+            or (prev_spike_planted == 1 and spike_planted == 0)
+        )
+        if need_score_ocr and top_l_side and top_r_side:
+            self._last_score_ocr_t = t_sec
+            l_score_txt = self._ocr_text(l_score_bgr)
+            r_score_txt = self._ocr_text(r_score_bgr)
+            lm = _INT_RE.search(l_score_txt)
+            rm = _INT_RE.search(r_score_txt)
+            if lm and int(lm.group(0)) <= 30:
+                self._last_score_left = int(lm.group(0))
+            if rm and int(rm.group(0)) <= 30:
+                self._last_score_right = int(rm.group(0))
 
         if left_is_atk:
             atk_alive, def_alive = left_alive, right_alive
@@ -450,7 +572,7 @@ class VctHudFrameExtractor:
             score_atk, score_def = self._last_score_right, self._last_score_left
 
         just_planted = bool(spike_planted and not prev_spike_planted)
-        return BroadcastHudState(
+        state = BroadcastHudState(
             t_sec=round(t_sec, 2),
             alive_atk=atk_alive,
             alive_def=def_alive,
@@ -472,6 +594,122 @@ class VctHudFrameExtractor:
             event_label="Spike Planted" if spike_planted else f"Live HUD · {atk_alive}v{def_alive}",
             source_mode="video",
         )
+        if top_l_side and top_r_side:
+            self._last_valid_state = state
+        return state
+
+
+def draw_hud_debug_overlay(
+    frame_bgr: np.ndarray,
+    state: BroadcastHudState,
+    *,
+    extractor: VctHudFrameExtractor | None = None,
+    atk_win_prob: float | None = None,
+    title: str = "",
+) -> np.ndarray:
+    """Draw all calibrated HUD ROI boxes and extracted telemetry onto a copy of `frame_bgr`."""
+    import cv2
+
+    vis = frame_bgr.copy()
+    h, w = vis.shape[:2]
+
+    def _box(
+        roi: tuple[float, float, float, float],
+        color: tuple[int, int, int],
+        thickness: int = 2,
+        label: str | None = None,
+        label_below: bool = False,
+    ) -> None:
+        x1, y1 = int(roi[0] * w), int(roi[1] * h)
+        x2, y2 = int(roi[2] * w), int(roi[3] * h)
+        cv2.rectangle(vis, (x1, y1), (x2, y2), color, thickness)
+        if label:
+            ly = min(h - 6, y2 + 16) if label_below else max(16, y1 - 5)
+            cv2.rectangle(vis, (x1 - 2, ly - 13), (x1 + len(label) * 9 + 4, ly + 4), (9, 13, 20), -1)
+            cv2.putText(
+                vis,
+                label,
+                (x1, ly),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.48,
+                color,
+                1,
+                cv2.LINE_AA,
+            )
+
+    left_is_atk = extractor.last_left_is_atk if extractor is not None else True
+    col_atk = (85, 70, 255)   # BGR coral-red
+    col_def = (194, 226, 20)  # BGR teal
+    col_clk = (0, 215, 255)   # BGR amber-gold
+    col_ult = (255, 255, 255)
+    col_arm = (255, 190, 90)
+
+    # Top scoreboard ROIs
+    l_col = col_atk if left_is_atk else col_def
+    r_col = col_def if left_is_atk else col_atk
+    l_sc = state.score_atk if left_is_atk else state.score_def
+    r_sc = state.score_def if left_is_atk else state.score_atk
+    _box(TOP_LEFT_SCORE_ROI, l_col, 2, f"L_SC={l_sc}", label_below=True)
+    _box(TOP_RIGHT_SCORE_ROI, r_col, 2, f"R_SC={r_sc}", label_below=True)
+    clk_lbl = f"SPIKE {state.time_remaining:.0f}s" if state.spike_planted else f"CLK {state.time_remaining:.0f}s"
+    _box(TOP_CLOCK_ROI, (0, 60, 255) if state.spike_planted else col_clk, 2, clk_lbl, label_below=True)
+
+    # 10 Player cards + HP bars + Ult/Armor sub-ROIs
+    slots = extractor.last_slot_details if extractor is not None else {"left": [], "right": []}
+    for i, (cy1, cy2) in enumerate(PLAYER_SLOT_Y_BANDS):
+        for is_left, cx, base_col, key in (
+            (True, LEFT_CARD_X, l_col, "left"),
+            (False, RIGHT_CARD_X, r_col, "right"),
+        ):
+            _box((cx[0], cy1, cx[1], cy2), base_col, 1)
+            hp_roi, ult_roi, armor_roi = VctHudFrameExtractor._slot_sub_rois(i, is_left)
+            _box(hp_roi, (0, 255, 255), 2)
+            _box(ult_roi, col_ult, 1)
+            _box(armor_roi, col_arm, 1)
+
+            if i < len(slots.get(key, [])):
+                d = slots[key][i]
+                txt = (
+                    f"HP:{d['hp']} +{d['armor']}" + (" [ULT]" if d["ult_ready"] else "")
+                    if d["alive"]
+                    else "DEAD"
+                )
+                tx = int(cx[1] * w) + 6 if is_left else int(cx[0] * w) - 145
+                ty = int(hp_roi[1] * h) + 8
+                cv2.rectangle(vis, (tx - 3, ty - 14), (tx + 140, ty + 4), (10, 14, 22), -1)
+                cv2.putText(
+                    vis,
+                    txt,
+                    (tx, ty),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.46,
+                    base_col if d["alive"] else (130, 140, 155),
+                    1,
+                    cv2.LINE_AA,
+                )
+
+    # Summary banner at bottom-center
+    prob_str = f" | P(ATK)={atk_win_prob * 100:.1f}%" if atk_win_prob is not None else ""
+    banner = (
+        f"{title} t={state.t_sec:.1f}s | {state.alive_atk}v{state.alive_def} "
+        f"| HP {state.hp_atk}/{state.hp_def} | eHP {state.ehp_atk}/{state.ehp_def} "
+        f"| Ults {state.ults_ready_atk}-{state.ults_ready_def} "
+        f"| Spike={state.spike_planted} | Clk={state.time_remaining:.0f}s "
+        f"| Score {state.score_atk}-{state.score_def}{prob_str}"
+    ).strip()
+    cv2.rectangle(vis, (360, h - 42), (w - 360, h - 8), (9, 13, 20), -1)
+    cv2.rectangle(vis, (360, h - 42), (w - 360, h - 8), (20, 226, 194), 1)
+    cv2.putText(
+        vis,
+        banner,
+        (372, h - 19),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.54,
+        (241, 245, 249),
+        1,
+        cv2.LINE_AA,
+    )
+    return vis
 
 
 # ── Stream Sources (Local Video, yt-dlp URL, Live GRID Replay Simulator) ────
@@ -532,10 +770,12 @@ def iter_video_hud_states(
         frame_idx = 0
 
         while True:
-            ok, frame = cap.read()
-            if not ok:
+            if not cap.grab():
                 break
             if frame_idx % frame_step == 0:
+                ok, frame = cap.retrieve()
+                if not ok:
+                    break
                 t_sec = frame_idx / native_fps
                 raw_state = extractor.extract_frame(frame, t_sec)
                 raw_state.source_mode = source_mode
