@@ -21,7 +21,16 @@
         </div>
       </div>
 
-      <div class="controls-bar">
+      <div class="mode-switcher" role="tablist" aria-label="Application mode">
+        <button id="btn-mode-review" class="mode-btn active" type="button" role="tab" aria-selected="true">
+          Post-Match Review
+        </button>
+        <button id="btn-mode-live" class="mode-btn" type="button" role="tab" aria-selected="false">
+          <span class="live-indicator-dot"></span> Live Broadcast
+        </button>
+      </div>
+
+      <div id="review-controls" class="controls-bar">
         <button id="btn-c9-toggle" class="pill-btn" title="Filter to Cloud9 & Cloud9 GC matches">
           ★ Cloud9 Only
         </button>
@@ -56,7 +65,7 @@
     </header>
 
     <!-- Round Selector Ribbon -->
-    <section class="round-ribbon-wrap">
+    <section id="round-ribbon-wrap" class="round-ribbon-wrap">
       <div class="round-ribbon-meta">
         <span id="match-event-label" class="event-tag">—</span>
         <span id="match-score-summary" class="series-score-tag">Select a match</span>
@@ -65,7 +74,7 @@
     </section>
 
     <!-- Main 2-Column Game Review Workspace -->
-    <main class="workspace">
+    <main id="review-workspace" class="workspace">
       <!-- LEFT / CENTER: Scoreboard + Eval Bar + 2D Minimap + Roster HUD -->
       <section class="stage-column">
         <!-- Broadcast Scoreboard Strip -->
@@ -228,6 +237,238 @@
         </div>
       </aside>
     </main>
+
+    <!-- Live VCT Broadcast Mode Workspace -->
+    <section id="live-workspace" class="live-workspace hidden" aria-label="Live VCT Broadcast Mode">
+      <!-- LEFT: Broadcast Controls + Live Video / Simulator Monitor -->
+      <div class="live-stage-column">
+        <div class="card live-controls-card">
+          <div class="card-header">
+            <h2>LIVE BROADCAST SOURCE · BROADCAST-LITE (13 HUD FEATURES)</h2>
+            <span id="live-status-pill" class="live-status-pill idle">IDLE</span>
+          </div>
+
+          <div class="live-controls-grid">
+            <label class="live-field">
+              <span>Input Mode</span>
+              <select id="live-mode-select" class="control-select">
+                <option value="grid" selected>GRID Replay Simulator (1× Real-Time)</option>
+                <option value="video">Local VCT Video Clip (.mp4)</option>
+                <option value="url">Live Stream / VOD URL (yt-dlp)</option>
+              </select>
+            </label>
+
+            <label class="live-field">
+              <span>POV Perspective</span>
+              <select id="live-pov-select" class="control-select">
+                <option value="" selected>Auto (Cloud9 / Attacker)</option>
+                <option value="attacker">Attacker POV</option>
+                <option value="defender">Defender POV</option>
+              </select>
+            </label>
+
+            <label class="live-field">
+              <span>Playback Speed</span>
+              <select id="live-speed-select" class="control-select">
+                <option value="1" selected>1.0× Live</option>
+                <option value="2">2.0× Fast</option>
+                <option value="4">4.0× Demo</option>
+                <option value="8">8.0× Turbo</option>
+              </select>
+            </label>
+          </div>
+
+          <!-- Mode: GRID Replay Simulator -->
+          <div id="live-grid-controls" class="live-sub-controls">
+            <label class="live-field wide">
+              <span>VCT Match (GRID Replay)</span>
+              <select id="live-match-select" class="control-select">
+                <option value="2748746|">Series 2748746 (Cloud9 Demo)</option>
+              </select>
+            </label>
+            <label class="live-field narrow">
+              <span>Start Round</span>
+              <input id="live-start-round" type="number" min="1" max="36" value="1" class="control-input" />
+            </label>
+          </div>
+
+          <!-- Mode: Local Video / Live URL -->
+          <div id="live-source-controls" class="live-sub-controls hidden">
+            <label class="live-field wide">
+              <span id="live-source-label">Local .mp4 Path or Stream URL</span>
+              <input
+                id="live-source-input"
+                type="text"
+                class="control-input"
+                placeholder="/path/to/vct_clip.mp4 or https://youtube.com/watch?v=..."
+              />
+            </label>
+            <label class="live-field narrow">
+              <span>Left HUD Side</span>
+              <select id="live-left-side" class="control-select">
+                <option value="auto" selected>Auto</option>
+                <option value="attacker">Attacker</option>
+                <option value="defender">Defender</option>
+              </select>
+            </label>
+            <label class="live-field narrow">
+              <span>HUD FPS</span>
+              <select id="live-fps-select" class="control-select">
+                <option value="1">1 FPS</option>
+                <option value="2" selected>2 FPS</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="live-action-row">
+            <button id="btn-live-toggle" class="live-primary-btn" type="button">▶ Start Live Eval</button>
+            <label id="live-video-file-wrap" class="pill-btn hidden" title="Load local video file into browser preview monitor">
+              Load Preview Video
+              <input id="live-video-file" type="file" accept="video/*" hidden />
+            </label>
+            <div class="live-obs-actions">
+              <button id="btn-copy-overlay" class="pill-btn" type="button" title="Copy OBS Browser Source URL">
+                Copy OBS URL
+              </button>
+              <a id="btn-open-overlay" class="pill-btn obs-link-btn" href="/overlay?mode=grid&series_id=2748746&speed=1.0" target="_blank" rel="noopener">
+                ↗ Open /overlay
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <!-- 16:9 Live Broadcast Monitor / Simulator Preview -->
+        <div class="card live-monitor-card">
+          <div class="live-monitor-stage">
+            <video id="live-video-preview" class="live-video-preview hidden" controls muted playsinline></video>
+
+            <!-- Simulated VCT Broadcast HUD Feed (shown when no local video is loaded) -->
+            <div id="live-sim-hud" class="live-sim-hud">
+              <div class="sim-top-bar">
+                <div class="sim-team atk">
+                  <span class="side-badge atk">ATK</span>
+                  <span id="sim-atk-name" class="sim-team-name">Attackers</span>
+                  <span id="sim-atk-score" class="sim-score atk">0</span>
+                </div>
+
+                <div class="sim-clock-box">
+                  <div id="sim-round-meta" class="sim-round-meta">ROUND 1 · LIVE FEED</div>
+                  <div id="sim-clock" class="sim-clock">01:40</div>
+                  <div id="sim-spike-badge" class="sim-spike-badge">PRE-PLANT</div>
+                </div>
+
+                <div class="sim-team def">
+                  <span id="sim-def-score" class="sim-score def">0</span>
+                  <span id="sim-def-name" class="sim-team-name">Defenders</span>
+                  <span class="side-badge def">DEF</span>
+                </div>
+              </div>
+
+              <div class="sim-middle">
+                <div class="sim-wing atk">
+                  <div class="sim-wing-label">ATK SQUAD STATUS</div>
+                  <div id="sim-atk-pips" class="sim-pips"></div>
+                  <div id="sim-atk-metrics" class="sim-metrics">5 alive · 500 HP · 0 Ults</div>
+                </div>
+
+                <div class="sim-center-callout">
+                  <div id="sim-map-badge" class="sim-map-badge">VCT BROADCAST SIMULATOR</div>
+                  <div id="sim-headline" class="sim-headline">Press Start Live Eval to stream real-time predictions</div>
+                  <div id="sim-subline" class="sim-subline">Connects to WS /ws/live · Broadcast-Lite + ΔSHAP</div>
+                </div>
+
+                <div class="sim-wing def">
+                  <div class="sim-wing-label">DEF SQUAD STATUS</div>
+                  <div id="sim-def-pips" class="sim-pips"></div>
+                  <div id="sim-def-metrics" class="sim-metrics">5 alive · 500 HP · 0 Ults</div>
+                </div>
+              </div>
+
+              <div class="sim-footer">
+                <span id="sim-source-pill" class="mono-pill">MODE: GRID SIMULATOR</span>
+                <span id="sim-model-pill" class="mono-pill">BROADCAST-LITE READY</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT: Live Eval Bar + Real-Time Sparkline + Event Ticker -->
+      <aside class="live-eval-column">
+        <div class="live-eval-top-grid">
+          <!-- Vertical Live Eval Bar -->
+          <div class="eval-bar-panel live-eval-bar-panel" aria-label="Live Win Probability Eval Bar">
+            <div class="eval-label top">
+              <span id="live-eval-top-tag" class="side-tag atk">ATK</span>
+              <span id="live-eval-top-pct" class="eval-pct atk">50.0%</span>
+            </div>
+
+            <div id="live-eval-track" class="eval-track opp-def">
+              <div id="live-eval-fill-top" class="eval-fill-top side-atk" style="height: 50%"></div>
+              <div class="eval-midline"></div>
+              <div id="live-eval-delta-badge" class="eval-delta-badge hidden">+0.0%</div>
+            </div>
+
+            <div class="eval-label bottom">
+              <span id="live-eval-bot-pct" class="eval-pct def">50.0%</span>
+              <span id="live-eval-bot-tag" class="side-tag def">DEF</span>
+            </div>
+          </div>
+
+          <!-- Live Swing Callout & ΔSHAP Driver -->
+          <div class="card live-callout-card">
+            <div class="card-header">
+              <h2>LIVE EVALUATION &amp; ΔSHAP DRIVER</h2>
+              <span id="live-move-badge" class="move-badge neutral">WAITING</span>
+            </div>
+            <div class="live-prob-hero">
+              <div class="live-prob-primary">
+                <span id="live-pov-team" class="live-pov-team">POV TEAM</span>
+                <span id="live-pov-pct" class="live-pov-pct">50.0%</span>
+              </div>
+              <div id="live-delta-chip" class="live-delta-chip">ΔP +0.0%</div>
+            </div>
+            <div id="live-event-label" class="live-event-label">
+              Ready to stream live Broadcast-Lite evaluations over WebSocket.
+            </div>
+            <div id="live-top-driver" class="live-top-driver">
+              Top ΔSHAP driver will appear here in real time.
+            </div>
+            <div class="live-stat-chips">
+              <span id="live-chip-alive" class="mono-pill">5v5</span>
+              <span id="live-chip-ehp" class="mono-pill">ΔeHP 0</span>
+              <span id="live-chip-ults" class="mono-pill">Ults 0-0</span>
+              <span id="live-chip-spike" class="mono-pill">Pre-Plant</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Real-Time Win Probability Sparkline -->
+        <div class="card live-sparkline-card">
+          <div class="card-header">
+            <h2 id="live-sparkline-title">LIVE WIN PROBABILITY SPARKLINE</h2>
+            <div class="chart-legend">
+              <span class="legend-chip brilliant">!! Brilliant</span>
+              <span class="legend-chip blunder">?? Blunder</span>
+            </div>
+          </div>
+          <div class="chart-canvas-wrap">
+            <canvas id="live-sparkline-canvas" width="540" height="190"></canvas>
+          </div>
+        </div>
+
+        <!-- Live Broadcast Event Ticker -->
+        <div class="card live-ticker-card">
+          <div class="card-header">
+            <h2>LIVE SWING TICKER</h2>
+            <span id="live-ticker-count" class="count-pill">0 events</span>
+          </div>
+          <div id="live-ticker-list" class="event-feed live-ticker-list">
+            <div class="empty-state">Start Live Eval to see real-time kills, plants, and winrate swings.</div>
+          </div>
+        </div>
+      </aside>
+    </section>
   </div>
 
   <script src="/static/app.js"></script>

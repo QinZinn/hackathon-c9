@@ -280,6 +280,8 @@ async function loadMatches(autoSelectFirst = false) {
       dom.selectMatch.appendChild(opt);
     }
 
+    populateLiveMatchSelect(state.matches);
+
     if (autoSelectFirst && state.matches.length > 0) {
       // Prefer series 2748746 (NRG vs Cloud9 Fracture) if in list, else first match
       const preferred =
@@ -1394,9 +1396,13 @@ window.addEventListener("resize", () => {
     renderMinimap(state.roundData.timeline[state.frameIdx]);
     renderWinProbChart();
   }
+  if (liveState.activeTab === "live") {
+    renderLiveSparkline();
+  }
 });
 
 window.addEventListener("keydown", (evt) => {
+  if (liveState.activeTab !== "review") return;
   if (evt.target && ["INPUT", "SELECT", "TEXTAREA"].includes(evt.target.tagName)) return;
   if (evt.code === "Space") {
     evt.preventDefault();
@@ -1419,8 +1425,632 @@ window.addEventListener("keydown", (evt) => {
   }
 });
 
+// ════════════════════════════════════════════════════════════════════════
+// Stage 4B: Live VCT Broadcast Mode (WebSocket + Sparkline + OBS Overlay)
+// ════════════════════════════════════════════════════════════════════════
+
+const liveState = {
+  activeTab: "review", // "review" | "live"
+  ws: null,
+  streaming: false,
+  currentRound: null,
+  sparkline: [], // { t_sec, pov_win_prob, pov_side, move_tag, delta_p }
+  ticker: [],
+  videoObjectUrl: null,
+};
+
+const liveDom = {
+  btnModeReview: document.getElementById("btn-mode-review"),
+  btnModeLive: document.getElementById("btn-mode-live"),
+  reviewControls: document.getElementById("review-controls"),
+  roundRibbonWrap: document.getElementById("round-ribbon-wrap"),
+  reviewWorkspace: document.getElementById("review-workspace"),
+  liveWorkspace: document.getElementById("live-workspace"),
+
+  statusPill: document.getElementById("live-status-pill"),
+  modeSelect: document.getElementById("live-mode-select"),
+  povSelect: document.getElementById("live-pov-select"),
+  speedSelect: document.getElementById("live-speed-select"),
+  gridControls: document.getElementById("live-grid-controls"),
+  matchSelect: document.getElementById("live-match-select"),
+  startRound: document.getElementById("live-start-round"),
+  sourceControls: document.getElementById("live-source-controls"),
+  sourceLabel: document.getElementById("live-source-label"),
+  sourceInput: document.getElementById("live-source-input"),
+  leftSide: document.getElementById("live-left-side"),
+  fpsSelect: document.getElementById("live-fps-select"),
+  btnToggle: document.getElementById("btn-live-toggle"),
+  videoFileWrap: document.getElementById("live-video-file-wrap"),
+  videoFileInput: document.getElementById("live-video-file"),
+  btnCopyOverlay: document.getElementById("btn-copy-overlay"),
+  btnOpenOverlay: document.getElementById("btn-open-overlay"),
+
+  videoPreview: document.getElementById("live-video-preview"),
+  simHud: document.getElementById("live-sim-hud"),
+  simAtkName: document.getElementById("sim-atk-name"),
+  simAtkScore: document.getElementById("sim-atk-score"),
+  simDefName: document.getElementById("sim-def-name"),
+  simDefScore: document.getElementById("sim-def-score"),
+  simRoundMeta: document.getElementById("sim-round-meta"),
+  simClock: document.getElementById("sim-clock"),
+  simSpikeBadge: document.getElementById("sim-spike-badge"),
+  simAtkPips: document.getElementById("sim-atk-pips"),
+  simDefPips: document.getElementById("sim-def-pips"),
+  simAtkMetrics: document.getElementById("sim-atk-metrics"),
+  simDefMetrics: document.getElementById("sim-def-metrics"),
+  simMapBadge: document.getElementById("sim-map-badge"),
+  simHeadline: document.getElementById("sim-headline"),
+  simSubline: document.getElementById("sim-subline"),
+  simSourcePill: document.getElementById("sim-source-pill"),
+  simModelPill: document.getElementById("sim-model-pill"),
+
+  evalTopTag: document.getElementById("live-eval-top-tag"),
+  evalTopPct: document.getElementById("live-eval-top-pct"),
+  evalBotTag: document.getElementById("live-eval-bot-tag"),
+  evalBotPct: document.getElementById("live-eval-bot-pct"),
+  evalTrack: document.getElementById("live-eval-track"),
+  evalFillTop: document.getElementById("live-eval-fill-top"),
+  evalDeltaBadge: document.getElementById("live-eval-delta-badge"),
+
+  moveBadge: document.getElementById("live-move-badge"),
+  povTeam: document.getElementById("live-pov-team"),
+  povPct: document.getElementById("live-pov-pct"),
+  deltaChip: document.getElementById("live-delta-chip"),
+  eventLabel: document.getElementById("live-event-label"),
+  topDriver: document.getElementById("live-top-driver"),
+  chipAlive: document.getElementById("live-chip-alive"),
+  chipEhp: document.getElementById("live-chip-ehp"),
+  chipUlts: document.getElementById("live-chip-ults"),
+  chipSpike: document.getElementById("live-chip-spike"),
+
+  sparklineTitle: document.getElementById("live-sparkline-title"),
+  sparklineCanvas: document.getElementById("live-sparkline-canvas"),
+  tickerCount: document.getElementById("live-ticker-count"),
+  tickerList: document.getElementById("live-ticker-list"),
+};
+
+function populateLiveMatchSelect(matches) {
+  if (!liveDom.matchSelect || !Array.isArray(matches) || matches.length === 0) return;
+  const prevVal = liveDom.matchSelect.value;
+  liveDom.matchSelect.innerHTML = "";
+  for (const m of matches.slice(0, 120)) {
+    const opt = document.createElement("option");
+    opt.value = `${m.series_id}|${m.game_id}`;
+    const prefix = m.is_cloud9 ? "★ " : "";
+    opt.textContent = `${prefix}${m.team1_name} vs ${m.team2_name} · ${m.map_label} (Series ${m.series_id})`;
+    liveDom.matchSelect.appendChild(opt);
+  }
+  if (prevVal && [...liveDom.matchSelect.options].some((o) => o.value === prevVal)) {
+    liveDom.matchSelect.value = prevVal;
+  } else {
+    const c9Demo = [...liveDom.matchSelect.options].find((o) => o.value.startsWith("2748746|"));
+    if (c9Demo) liveDom.matchSelect.value = c9Demo.value;
+  }
+  updateOverlayLinks();
+}
+
+async function loadBroadcastInfo() {
+  if (!liveDom.simModelPill) return;
+  try {
+    const info = await apiGet("/api/broadcast-info");
+    if (info.model_loaded) {
+      const m = info.test_metrics_calibrated || {};
+      const auc = m.roc_auc ? m.roc_auc.toFixed(3) : "—";
+      const brier = m.brier_score ? m.brier_score.toFixed(3) : "—";
+      liveDom.simModelPill.textContent = `BROADCAST-LITE · AUC ${auc} · BRIER ${brier}`;
+    } else {
+      liveDom.simModelPill.textContent = "BROADCAST-LITE MODEL MISSING";
+    }
+  } catch (_) {
+    liveDom.simModelPill.textContent = "BROADCAST-LITE OFFLINE";
+  }
+}
+
+function buildLiveQueryParams() {
+  const mode = liveDom.modeSelect.value || "grid";
+  const params = new URLSearchParams();
+  params.set("mode", mode);
+  params.set("speed", liveDom.speedSelect.value || "1");
+  if (liveDom.povSelect.value) params.set("pov", liveDom.povSelect.value);
+
+  if (mode === "grid") {
+    const [sid, gid] = (liveDom.matchSelect.value || "2748746|").split("|");
+    params.set("series_id", sid || "2748746");
+    if (gid) params.set("game_id", gid);
+    params.set("round", String(Math.max(1, Number(liveDom.startRound.value) || 1)));
+  } else {
+    if (liveDom.sourceInput.value.trim()) {
+      params.set("source", liveDom.sourceInput.value.trim());
+    }
+    params.set("left_side", liveDom.leftSide.value || "auto");
+    params.set("fps", liveDom.fpsSelect.value || "2");
+  }
+  return params;
+}
+
+function updateOverlayLinks() {
+  const qs = buildLiveQueryParams().toString();
+  const relUrl = `/overlay?${qs}`;
+  if (liveDom.btnOpenOverlay) liveDom.btnOpenOverlay.href = relUrl;
+  return `${window.location.origin}${relUrl}`;
+}
+
+function setLiveModeInputsVisibility() {
+  const mode = liveDom.modeSelect.value || "grid";
+  const isGrid = mode === "grid";
+  liveDom.gridControls.classList.toggle("hidden", !isGrid);
+  liveDom.sourceControls.classList.toggle("hidden", isGrid);
+  liveDom.videoFileWrap.classList.toggle("hidden", mode !== "video");
+  if (mode === "video") {
+    liveDom.sourceLabel.textContent = "Local Video File Path (Server-Readable .mp4)";
+    liveDom.sourceInput.placeholder = "/path/to/vct_broadcast_clip.mp4";
+    liveDom.simSourcePill.textContent = "MODE: LOCAL VIDEO HUD READER";
+  } else if (mode === "url") {
+    liveDom.sourceLabel.textContent = "Live Stream / VOD URL (YouTube or Twitch via yt-dlp)";
+    liveDom.sourceInput.placeholder = "https://www.youtube.com/watch?v=...";
+    liveDom.simSourcePill.textContent = "MODE: LIVE URL (YT-DLP + OPENCV)";
+  } else {
+    liveDom.simSourcePill.textContent = "MODE: GRID REPLAY SIMULATOR";
+  }
+  if (isGrid && liveDom.videoPreview) {
+    liveDom.videoPreview.classList.add("hidden");
+    liveDom.simHud.classList.remove("hidden");
+  }
+  updateOverlayLinks();
+}
+
+function setAppTab(tab) {
+  liveState.activeTab = tab;
+  const isLive = tab === "live";
+
+  liveDom.btnModeReview.classList.toggle("active", !isLive);
+  liveDom.btnModeReview.setAttribute("aria-selected", String(!isLive));
+  liveDom.btnModeLive.classList.toggle("active", isLive);
+  liveDom.btnModeLive.classList.toggle("live-active", isLive);
+  liveDom.btnModeLive.setAttribute("aria-selected", String(isLive));
+
+  liveDom.reviewControls.classList.toggle("hidden", isLive);
+  liveDom.roundRibbonWrap.classList.toggle("hidden", isLive);
+  liveDom.reviewWorkspace.classList.toggle("hidden", isLive);
+  liveDom.liveWorkspace.classList.toggle("hidden", !isLive);
+
+  if (isLive) {
+    stopPlayback();
+    setLiveModeInputsVisibility();
+    renderSimPips(5, 5);
+    renderLiveSparkline();
+  } else {
+    stopLiveStream();
+    if (state.roundData?.timeline?.[state.frameIdx]) {
+      renderMinimap(state.roundData.timeline[state.frameIdx]);
+      renderWinProbChart();
+    }
+  }
+}
+
+function setLiveStatus(statusKey, label) {
+  liveDom.statusPill.className = `live-status-pill ${statusKey}`;
+  liveDom.statusPill.textContent = label;
+}
+
+function renderSimPips(aliveAtk, aliveDef) {
+  if (!liveDom.simAtkPips || !liveDom.simDefPips) return;
+  liveDom.simAtkPips.innerHTML = "";
+  liveDom.simDefPips.innerHTML = "";
+  for (let i = 0; i < 5; i += 1) {
+    const a = document.createElement("span");
+    a.className = `sim-pip atk${i < aliveAtk ? " alive" : ""}`;
+    liveDom.simAtkPips.appendChild(a);
+
+    const d = document.createElement("span");
+    d.className = `sim-pip def${i < aliveDef ? " alive" : ""}`;
+    liveDom.simDefPips.appendChild(d);
+  }
+}
+
+function stopLiveStream() {
+  if (liveState.ws) {
+    try {
+      liveState.ws.close();
+    } catch (_) {
+      // ignore close errors
+    }
+    liveState.ws = null;
+  }
+  liveState.streaming = false;
+  if (liveDom.btnToggle) {
+    liveDom.btnToggle.textContent = "▶ Start Live Eval";
+    liveDom.btnToggle.classList.remove("streaming");
+  }
+  if (liveDom.statusPill && liveDom.statusPill.textContent !== "ERROR") {
+    setLiveStatus("idle", "IDLE");
+  }
+}
+
+function startLiveStream() {
+  stopLiveStream();
+  const params = buildLiveQueryParams();
+  const mode = params.get("mode");
+  if ((mode === "video" || mode === "url") && !params.get("source")) {
+    setLiveStatus("error", "MISSING SOURCE");
+    liveDom.eventLabel.textContent = "Enter a local .mp4 path or YouTube/Twitch URL first.";
+    return;
+  }
+
+  liveState.currentRound = null;
+  liveState.sparkline = [];
+  liveState.ticker = [];
+  liveDom.tickerList.innerHTML = `<div class="empty-state">Connecting to live broadcast feed...</div>`;
+  liveDom.tickerCount.textContent = "0 events";
+  renderLiveSparkline();
+
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const wsUrl = `${proto}//${window.location.host}/ws/live?${params.toString()}`;
+  updateOverlayLinks();
+
+  setLiveStatus("connecting", "CONNECTING");
+  liveDom.btnToggle.textContent = "■ Stop Live Eval";
+  liveDom.btnToggle.classList.add("streaming");
+  liveState.streaming = true;
+
+  const ws = new WebSocket(wsUrl);
+  liveState.ws = ws;
+
+  ws.onopen = () => {
+    setLiveStatus("live", "● LIVE");
+    if (!liveDom.videoPreview.classList.contains("hidden")) {
+      liveDom.videoPreview.play().catch(() => {});
+    }
+  };
+
+  ws.onmessage = (evt) => {
+    try {
+      const msg = JSON.parse(evt.data);
+      if (msg.type === "eval_tick") {
+        handleLiveTick(msg);
+      } else if (msg.type === "status") {
+        if (msg.status === "ended") {
+          setLiveStatus("idle", "ENDED");
+          liveDom.btnToggle.textContent = "▶ Start Live Eval";
+          liveDom.btnToggle.classList.remove("streaming");
+          liveState.streaming = false;
+        }
+      } else if (msg.type === "error") {
+        setLiveStatus("error", "ERROR");
+        liveDom.eventLabel.textContent = msg.detail || "Live stream error.";
+        liveDom.simHeadline.textContent = msg.detail || "Stream error";
+      }
+    } catch (_) {
+      // ignore malformed messages
+    }
+  };
+
+  ws.onerror = () => {
+    setLiveStatus("error", "WS ERROR");
+  };
+
+  ws.onclose = () => {
+    if (liveState.ws === ws) {
+      liveState.ws = null;
+      liveState.streaming = false;
+      liveDom.btnToggle.textContent = "▶ Start Live Eval";
+      liveDom.btnToggle.classList.remove("streaming");
+      if (liveDom.statusPill.textContent === "● LIVE" || liveDom.statusPill.textContent === "CONNECTING") {
+        setLiveStatus("idle", "DISCONNECTED");
+      }
+    }
+  };
+}
+
+function handleLiveTick(msg) {
+  const povSide = msg.pov_side || "attacker";
+  const oppSide = povSide === "attacker" ? "defender" : "attacker";
+  const povProb = Number(msg.pov_win_prob ?? msg.atk_win_prob ?? 0.5);
+  const oppProb = 1 - povProb;
+  const delta = Number(msg.delta_p ?? 0);
+
+  // Reset sparkline on round transition
+  if (liveState.currentRound !== msg.round_number) {
+    liveState.currentRound = msg.round_number;
+    liveState.sparkline = [];
+    pushLiveTicker({
+      round: msg.round_number,
+      t_sec: msg.t_sec,
+      tag: null,
+      title: `Round ${msg.round_number} Live · ${msg.attacker_name} (ATK) vs ${msg.defender_name} (DEF)`,
+      driver: `${msg.map_label || "Broadcast"} · Score ${msg.score_atk}-${msg.score_def}`,
+      prob: povProb,
+      delta: 0,
+    });
+  }
+
+  liveState.sparkline.push({
+    t_sec: Number(msg.t_sec || 0),
+    pov_win_prob: povProb,
+    pov_side: povSide,
+    move_tag: msg.move_tag,
+    delta_p: delta,
+  });
+  if (liveState.sparkline.length > 200) {
+    liveState.sparkline.shift();
+  }
+
+  // 1. Update Simulated VCT Broadcast Monitor
+  liveDom.simAtkName.textContent = msg.attacker_name || "Attackers";
+  liveDom.simDefName.textContent = msg.defender_name || "Defenders";
+  liveDom.simAtkScore.textContent = String(msg.score_atk ?? 0);
+  liveDom.simDefScore.textContent = String(msg.score_def ?? 0);
+  liveDom.simRoundMeta.textContent = `ROUND ${msg.round_number || 1} · ${String(msg.map_label || "LIVE").toUpperCase()}`;
+  liveDom.simClock.textContent = formatClock(msg.time_remaining);
+  liveDom.simSpikeBadge.textContent = msg.spike_planted ? "SPIKE PLANTED" : "PRE-PLANT";
+  liveDom.simSpikeBadge.classList.toggle("planted", Boolean(msg.spike_planted));
+  renderSimPips(Number(msg.alive_atk || 0), Number(msg.alive_def || 0));
+  liveDom.simAtkMetrics.textContent = `${msg.alive_atk} alive · ${msg.ehp_atk} eHP · ${msg.ults_ready_atk} Ults`;
+  liveDom.simDefMetrics.textContent = `${msg.alive_def} alive · ${msg.ehp_def} eHP · ${msg.ults_ready_def} Ults`;
+  liveDom.simMapBadge.textContent = `${msg.map_label || "VCT LIVE"} · POV: ${msg.pov_team_name || povSide}`;
+  liveDom.simHeadline.textContent = msg.event_label || `${msg.alive_atk}v${msg.alive_def}`;
+  liveDom.simSubline.textContent = msg.top_driver || "";
+
+  // 2. Update Live Vertical Eval Bar
+  const topShort = (msg.pov_team_name || (povSide === "attacker" ? "ATK" : "DEF")).slice(0, 6).toUpperCase();
+  const botShort = (msg.opponent_team_name || (oppSide === "attacker" ? "ATK" : "DEF")).slice(0, 6).toUpperCase();
+  liveDom.evalTopTag.textContent = topShort;
+  liveDom.evalTopTag.className = `side-tag ${povSide === "attacker" ? "atk" : "def"}`;
+  liveDom.evalTopPct.textContent = formatPct(povProb);
+  liveDom.evalTopPct.className = `eval-pct ${povSide === "attacker" ? "atk" : "def"}`;
+
+  liveDom.evalBotTag.textContent = botShort;
+  liveDom.evalBotTag.className = `side-tag ${oppSide === "attacker" ? "atk" : "def"}`;
+  liveDom.evalBotPct.textContent = formatPct(oppProb);
+  liveDom.evalBotPct.className = `eval-pct ${oppSide === "attacker" ? "atk" : "def"}`;
+
+  liveDom.evalFillTop.style.height = `${Math.max(4, Math.min(96, povProb * 100))}%`;
+  liveDom.evalFillTop.className = `eval-fill-top side-${povSide === "attacker" ? "atk" : "def"}`;
+  liveDom.evalTrack.className = `eval-track opp-${oppSide === "attacker" ? "atk" : "def"}`;
+
+  if (Math.abs(delta) >= 0.03) {
+    liveDom.evalDeltaBadge.textContent = formatDeltaPct(delta);
+    liveDom.evalDeltaBadge.className = `eval-delta-badge ${delta >= 0 ? "pos" : "neg"}`;
+  } else {
+    liveDom.evalDeltaBadge.classList.add("hidden");
+  }
+
+  // 3. Update Live Callout & ΔSHAP Card
+  const badge = moveBadgeInfo(msg.move_tag);
+  liveDom.moveBadge.textContent = badge.text;
+  liveDom.moveBadge.className = `move-badge ${badge.cls}`;
+  liveDom.povTeam.textContent = `${msg.pov_team_name || "POV"} (${povSide === "attacker" ? "ATK" : "DEF"})`;
+  liveDom.povPct.textContent = formatPct(povProb);
+  liveDom.deltaChip.textContent = `ΔP ${formatDeltaPct(delta)}`;
+  liveDom.deltaChip.className = `live-delta-chip${delta >= 0.03 ? " pos" : delta <= -0.03 ? " neg" : ""}`;
+  liveDom.eventLabel.textContent = msg.event_label || `${msg.alive_atk}v${msg.alive_def}`;
+  liveDom.topDriver.textContent = `${msg.shap_mode === "delta" ? "ΔSHAP: " : "SHAP: "}${msg.top_driver || "—"}`;
+
+  const ehpDiffPov = (Number(msg.ehp_atk || 0) - Number(msg.ehp_def || 0)) * (povSide === "attacker" ? 1 : -1);
+  liveDom.chipAlive.textContent = `${msg.alive_atk}v${msg.alive_def}`;
+  liveDom.chipEhp.textContent = `ΔeHP ${ehpDiffPov >= 0 ? "+" : ""}${ehpDiffPov}`;
+  liveDom.chipUlts.textContent = `Ults ${msg.ults_ready_atk}-${msg.ults_ready_def}`;
+  liveDom.chipSpike.textContent = msg.spike_planted ? "Spike Planted" : "Pre-Plant";
+
+  // 4. Push notable swings/kills/plants to Live Ticker
+  const isNotable =
+    Boolean(msg.move_tag) ||
+    Math.abs(delta) >= 0.08 ||
+    ["player-killed-player", "player-completed-plantBomb", "player-completed-beginDefuseBomb"].includes(
+      msg.event_type
+    );
+  if (isNotable) {
+    pushLiveTicker({
+      round: msg.round_number,
+      t_sec: msg.t_sec,
+      tag: msg.move_tag,
+      title: msg.event_label || `${msg.alive_atk}v${msg.alive_def}`,
+      driver: msg.top_driver || "",
+      prob: povProb,
+      delta,
+    });
+  }
+
+  // 5. Redraw Real-Time Sparkline
+  liveDom.sparklineTitle.textContent = `LIVE WIN PROBABILITY · R${msg.round_number || 1} (${msg.pov_team_name || povSide})`;
+  renderLiveSparkline();
+}
+
+function pushLiveTicker(item) {
+  liveState.ticker.unshift(item);
+  if (liveState.ticker.length > 40) liveState.ticker.pop();
+  liveDom.tickerCount.textContent = `${liveState.ticker.length} events`;
+
+  liveDom.tickerList.innerHTML = "";
+  for (const row of liveState.ticker) {
+    const el = document.createElement("div");
+    el.className = "feed-item";
+    const badge = moveBadgeInfo(row.tag);
+    const badgeHtml = row.tag ? `<span class="move-badge ${badge.cls}">${badge.short}</span>` : "";
+    const deltaCls =
+      row.tag === "brilliant"
+        ? "pos"
+        : row.tag === "good"
+        ? "good"
+        : row.tag === "blunder"
+        ? "neg"
+        : row.tag === "inaccuracy"
+        ? "warn"
+        : "";
+    el.innerHTML = `
+      <div class="feed-time">R${row.round} · ${Number(row.t_sec || 0).toFixed(0)}s</div>
+      <div class="feed-main">
+        <div class="feed-title">${badgeHtml}<span>${row.title}</span></div>
+        <div class="feed-reason">${row.driver}</div>
+      </div>
+      <div class="feed-prob">
+        <span>${formatPct(row.prob)}</span>
+        <span class="feed-delta ${deltaCls}">${formatDeltaPct(row.delta)}</span>
+      </div>
+    `;
+    liveDom.tickerList.appendChild(el);
+  }
+}
+
+function renderLiveSparkline() {
+  const canvas = liveDom.sparklineCanvas;
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(320, rect.width || 540);
+  const h = Math.max(150, rect.height || 190);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const pad = { top: 14, right: 16, bottom: 24, left: 38 };
+  const plotW = w - pad.left - pad.right;
+  const plotH = h - pad.top - pad.bottom;
+
+  // Grid & 50% line
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+  ctx.lineWidth = 1;
+  for (const pct of [0, 0.25, 0.5, 0.75, 1]) {
+    const y = pad.top + plotH * (1 - pct);
+    ctx.beginPath();
+    if (pct === 0.5) ctx.setLineDash([4, 4]);
+    else ctx.setLineDash([]);
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(pad.left + plotW, y);
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(148, 163, 184, 0.7)";
+    ctx.font = "600 10px JetBrains Mono, monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(`${Math.round(pct * 100)}%`, pad.left - 6, y + 3);
+  }
+  ctx.setLineDash([]);
+
+  const pts = liveState.sparkline;
+  if (!pts.length) {
+    ctx.fillStyle = "rgba(148, 163, 184, 0.65)";
+    ctx.font = "500 12px Inter, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Waiting for live Broadcast-Lite stream...", pad.left + plotW / 2, pad.top + plotH / 2 + 4);
+    return;
+  }
+
+  const lastSide = pts[pts.length - 1].pov_side || "attacker";
+  const strokeColor = lastSide === "attacker" ? "#ff4655" : "#14e2c2";
+  const fillTop = lastSide === "attacker" ? "rgba(255, 70, 85, 0.28)" : "rgba(20, 226, 194, 0.28)";
+  const minT = pts[0].t_sec;
+  const maxT = Math.max(minT + 15, pts[pts.length - 1].t_sec);
+  const toX = (t) => pad.left + ((t - minT) / (maxT - minT)) * plotW;
+  const toY = (p) => pad.top + plotH * (1 - Math.max(0, Math.min(1, p)));
+
+  // Area fill
+  const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
+  grad.addColorStop(0, fillTop);
+  grad.addColorStop(1, "rgba(15, 23, 42, 0.0)");
+
+  ctx.beginPath();
+  ctx.moveTo(toX(pts[0].t_sec), pad.top + plotH);
+  for (const pt of pts) ctx.lineTo(toX(pt.t_sec), toY(pt.pov_win_prob));
+  ctx.lineTo(toX(pts[pts.length - 1].t_sec), pad.top + plotH);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Line
+  ctx.beginPath();
+  pts.forEach((pt, idx) => {
+    const x = toX(pt.t_sec);
+    const y = toY(pt.pov_win_prob);
+    if (idx === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+
+  // Move markers
+  for (const pt of pts) {
+    if (!pt.move_tag) continue;
+    const x = toX(pt.t_sec);
+    const y = toY(pt.pov_win_prob);
+    const col =
+      pt.move_tag === "brilliant"
+        ? "#22d3ee"
+        : pt.move_tag === "good"
+        ? "#34d399"
+        : pt.move_tag === "blunder"
+        ? "#ff4655"
+        : "#f59e0b";
+    ctx.beginPath();
+    ctx.arc(x, y, 4.2, 0, Math.PI * 2);
+    ctx.fillStyle = col;
+    ctx.fill();
+    ctx.strokeStyle = "#090d14";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // Live pulse head
+  const head = pts[pts.length - 1];
+  ctx.beginPath();
+  ctx.arc(toX(head.t_sec), toY(head.pov_win_prob), 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = "#fff";
+  ctx.fill();
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+// Live Broadcast Event Listeners
+if (liveDom.btnModeReview && liveDom.btnModeLive) {
+  liveDom.btnModeReview.addEventListener("click", () => setAppTab("review"));
+  liveDom.btnModeLive.addEventListener("click", () => setAppTab("live"));
+
+  liveDom.modeSelect.addEventListener("change", setLiveModeInputsVisibility);
+  [liveDom.povSelect, liveDom.speedSelect, liveDom.matchSelect, liveDom.startRound, liveDom.sourceInput, liveDom.leftSide, liveDom.fpsSelect].forEach(
+    (ctrl) => {
+      if (ctrl) ctrl.addEventListener("change", updateOverlayLinks);
+      if (ctrl && ctrl.tagName === "INPUT") ctrl.addEventListener("input", updateOverlayLinks);
+    }
+  );
+
+  liveDom.btnToggle.addEventListener("click", () => {
+    if (liveState.streaming) stopLiveStream();
+    else startLiveStream();
+  });
+
+  liveDom.btnCopyOverlay.addEventListener("click", async () => {
+    const fullUrl = updateOverlayLinks();
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      const orig = liveDom.btnCopyOverlay.textContent;
+      liveDom.btnCopyOverlay.textContent = "✓ Copied OBS URL";
+      setTimeout(() => {
+        liveDom.btnCopyOverlay.textContent = orig;
+      }, 1800);
+    } catch (_) {
+      window.prompt("OBS Browser Source URL:", fullUrl);
+    }
+  });
+
+  liveDom.videoFileInput.addEventListener("change", (evt) => {
+    const file = evt.target.files?.[0];
+    if (!file) return;
+    if (liveState.videoObjectUrl) URL.revokeObjectURL(liveState.videoObjectUrl);
+    liveState.videoObjectUrl = URL.createObjectURL(file);
+    liveDom.videoPreview.src = liveState.videoObjectUrl;
+    liveDom.videoPreview.classList.remove("hidden");
+    liveDom.simHud.classList.add("hidden");
+  });
+}
+
 // Boot
 (async function init() {
-  await Promise.all([loadModelInfo(), loadMapMeta()]);
+  await Promise.all([loadModelInfo(), loadBroadcastInfo(), loadMapMeta()]);
   await loadMatches(true);
+  renderSimPips(5, 5);
 })();
