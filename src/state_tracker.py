@@ -225,6 +225,10 @@ class RoundSnapshot:
     spike_defusing: bool
     spike_half_defused: bool
     players: dict[str, PlayerState]
+    actor_id: str | None = None
+    actor_side: str | None = None
+    target_id: str | None = None
+    target_side: str | None = None
     ability_cast_meta: dict[str, Any] | None = None
     attacker_won: bool | None = None
     win_type: str | None = None
@@ -547,6 +551,8 @@ class _ActiveGameState:
         event_id: str,
         event_type: str,
         occurred_at: str,
+        actor_id: str | None = None,
+        target_id: str | None = None,
         ability_cast_meta: dict[str, Any] | None = None,
     ) -> RoundSnapshot:
         attacker, defender = self.get_sides()
@@ -561,6 +567,9 @@ class _ActiveGameState:
             for t in self.teams.values()
             for pid, p in t.players.items()
         }
+
+        actor_player = self.get_player(actor_id) if actor_id else None
+        target_player = self.get_player(target_id) if target_id else None
 
         return RoundSnapshot(
             series_id=self.series_id,
@@ -608,6 +617,10 @@ class _ActiveGameState:
             spike_defusing=self.spike_defusing,
             spike_half_defused=self.spike_half_defused,
             players=all_players_copy,
+            actor_id=actor_id or None,
+            actor_side=actor_player.side if actor_player else None,
+            target_id=target_id or None,
+            target_side=target_player.side if target_player else None,
             ability_cast_meta=ability_cast_meta,
         )
 
@@ -971,6 +984,8 @@ class SeriesStateTracker:
                         event_id=str(ev.get("id") or ""),
                         event_type=et,
                         occurred_at=occurred_at,
+                        actor_id=str((ev.get("actor") or {}).get("id") or "") or None,
+                        target_id=str((ev.get("target") or {}).get("id") or "") or None,
                         ability_cast_meta=ability_meta,
                     )
                     # If round already ended (e.g. post_round enabled), copy outcome

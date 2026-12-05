@@ -13,6 +13,7 @@ series.csv
 models/
 artifacts/
 data/
+cache/
 
 # Python / tooling
 __pycache__/
